@@ -59,7 +59,7 @@
 <body>
 <div class="card">
   <div class="logo">🎵 Suno DL</div>
-  <div class="subtitle">Download Suno songs (m4a) named after the song title</div>
+  <div class="subtitle">Download Suno songs (mp3) named after the song title</div>
 
   <div class="divider">Single download</div>
 
@@ -79,20 +79,22 @@
 </div>
 
 <script>
-  // Suno only sends Access-Control-Allow-Origin for https://suno.com and
-  // http://localhost:<any port>. So on localhost we call the API directly, and
-  // anywhere else we go through our own /api/clip/<id> function, which fetches
-  // Suno server-side - that request is same-origin, so CORS never applies.
-  const ON_LOCALHOST = location.hostname === 'localhost' && location.protocol === 'http:';
-  const CLIP_API = ON_LOCALHOST
-    ? 'https://studio-api-prod.suno.com/api/clip/'
-    : '/api/clip/';
+  // Always same-origin /api/* so every sunodown call gets random client IPs
+  // from the serverless proxy. Direct browser calls would skip those headers
+  // and fail CORS anywhere except localhost:3000.
+  const API = '/api/sunodown/';
+
+  // Identifies the sunodown web app, not the visitor: any other value is
+  // rejected with 400 INVALID_REQUEST, so this one cannot be generated.
+  const APP_ID = '6ubUhUmodl';
+
+  const POLL_INTERVAL_MS = 2000;
+  const POLL_TIMEOUT_MS = 120000;
 
   const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
   // Accepts /song/<uuid>, a bare uuid, and the share form suno.com/s/<code>.
-  // A share link carries no uuid at all - the server resolves it by following
-  // the redirect, so pass the code through untouched.
+  // A share link carries no uuid at all - resolveSongId() turns it into one.
   function extractId(input) {
     const s = input.trim();
     const uuid = s.match(UUID);
@@ -118,46 +120,75 @@
     if (!(e instanceof TypeError)) return e.message;
 
     if (location.protocol === 'file:') {
-      return 'Opening this file directly does not work. Run `npx serve` and open http://localhost:PORT';
+      return 'Opening this file directly does not work. Run `npx vercel dev` and open the local URL it prints';
     }
-    if (location.hostname === '127.0.0.1') {
-      return 'Use http://localhost:PORT, not 127.0.0.1 - Suno allows the localhost hostname only';
-    }
-    if (ON_LOCALHOST) {
-      return 'Could not reach the Suno API (offline, or Suno is down)';
-    }
-    return `Could not reach ${CLIP_API} - this deployment needs the api/clip/[id].js function`;
+    return 'Could not reach /api - deploy with the api/ folder, or run `npx vercel dev` locally';
   }
 
-  // Picking the download URL is the whole trick, because two of the three the API
-  // hands back are dead ends:
-  //   audio_url      -> literally "https://studio-api.prod.suno.com/api/forbidden"
-  //   media_urls[]   -> 200 OK but ENCRYPTED (no ftyp box, random bytes, unplayable)
-  //   video_url      -> plain AAC in an MP4 container, and audio-only (1 track, no
-  //                     video stream), so it is an m4a in all but file extension.
-  // cdn1.suno.ai/<id>.mp3, which this app used to guess, is now 403 MissingKey.
-  async function fetchClip(id) {
+  async function callApi(action, fingerprintId, params) {
+    const res = await fetch(API + action, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ...params, appId: APP_ID, fingerprintId }),
+    });
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.data) throw new Error(body?.msg || `API HTTP ${res.status}`);
+    return body.data;
+  }
+
+  async function resolveSongId(id) {
+    if (UUID.test(id)) return id;
     // Resolving a share link needs the redirect that only the server can read.
-    if (ON_LOCALHOST && !UUID.test(id)) {
-      throw new Error('Share links need the deployed version - paste the full /song/<id> URL instead');
-    }
+    const res = await fetch('/api/resolve/' + id);
+    const body = await res.json().catch(() => null);
+    if (!res.ok || !body?.id) throw new Error(body?.msg || `API HTTP ${res.status}`);
+    return body.id;
+  }
 
-    const res = await fetch(CLIP_API + id);
-    if (!res.ok) {
-      const reported = await res.json().then(d => d.error).catch(() => null);
-      throw new Error(reported || `API HTTP ${res.status}`);
-    }
-    const data = await res.json();
+  // Polls until the mp3 is ready. Failures arrive as HTTP 200 with the reason on
+  // the song itself, e.g. errorCode QUOTA_EXHAUSTED.
+  async function waitForSong(taskUid, fingerprintId) {
+    const deadline = Date.now() + POLL_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const task = await callApi('queue-song-status', fingerprintId, { taskUid });
+      const song = task.songs?.[0];
+      const mp3 = song?.resources?.find(r => r.type === 'mp3')?.status;
 
-    // Only reachable on localhost; the function reports this case itself.
-    if (!data.video_url) {
-      throw new Error(data.is_public === false
-        ? `"${data.title}" is private - Suno serves only an encrypted stream for it`
-        : `No downloadable audio for "${data.title}"`);
+      if (song?.id && mp3 === 'complete') return song;
+      if (song?.errorCode || mp3 === 'failed' || task.status === 'FAILED' || task.status === 'SUCCEEDED') {
+        throw new Error(song?.errorMessage || 'No mp3 available for this song');
+      }
+      await new Promise(r => setTimeout(r, POLL_INTERVAL_MS));
     }
+    throw new Error('Timed out waiting for the song to be processed');
+  }
 
-    const title = (data.title || '').trim() || `suno-${id}`;
-    return { url: data.video_url, filename: `${sanitizeFilename(title)}.m4a`, title };
+  // queue-song-extractor -> taskUid -> queue-song-status -> song id -> song-download -> mp3 url
+  async function fetchClip(id) {
+    const songId = await resolveSongId(id);
+    // New for every song, but shared by the three calls that belong to one task.
+    const fingerprintId = crypto.randomUUID();
+    const { taskUid } = await callApi('queue-song-extractor', fingerprintId, {
+      userAgent: navigator.userAgent,
+      requestId: crypto.randomUUID(),
+      songs: [{ url: `https://suno.com/song/${songId}` }],
+    });
+    if (!taskUid) throw new Error('The API did not return a task');
+
+    const song = await waitForSong(taskUid, fingerprintId);
+    const result = await callApi('song-download', fingerprintId, {
+      taskUid,
+      songs: [{ id: song.id, downloads: [{ type: 'mp3' }] }],
+    });
+    const url = result.songs?.[0]?.downloads?.find(d => d.type === 'mp3')?.url;
+    if (!url) throw new Error(`No mp3 link returned for "${song.title}"`);
+
+    const title = (song.title || '').trim() || `suno-${songId}`;
+    return {
+      url: '/api/download?url=' + encodeURIComponent(url),
+      filename: `${sanitizeFilename(title)}.mp3`,
+      title,
+    };
   }
 
   async function triggerDownload(url, filename) {
