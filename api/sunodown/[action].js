@@ -30,6 +30,7 @@ export default async function handler(req, res) {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        'user-agent': client.userAgent,
         ...client.headers,
       },
       body: JSON.stringify(payload),

@@ -25,7 +25,10 @@ export default async function handler(req, res) {
     const client = spoofedClient();
     upstream = await fetch(url, {
       redirect: 'error',
-      headers: client.headers,
+      headers: {
+        'user-agent': client.userAgent,
+        ...client.headers,
+      },
     });
   } catch {
     return res.status(502).json({ msg: 'Could not reach the download host' });

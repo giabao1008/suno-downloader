@@ -18,7 +18,10 @@ export default async function handler(req, res) {
     const client = spoofedClient();
     const r = await fetch(`https://suno.com/s/${code}`, {
       redirect: 'manual',
-      headers: client.headers,
+      headers: {
+        'user-agent': client.userAgent,
+        ...client.headers,
+      },
     });
     location = r.headers.get('location') || '';
   } catch {

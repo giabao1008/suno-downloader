@@ -42,6 +42,7 @@ async function proxySunodown(action, req, res) {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        'user-agent': client.userAgent,
         ...client.headers,
       },
       body: JSON.stringify(body),
@@ -67,7 +68,10 @@ async function resolveShare(code, res) {
     const client = spoofedClient();
     const r = await fetch(`https://suno.com/s/${code}`, {
       redirect: 'manual',
-      headers: client.headers,
+      headers: {
+        'user-agent': client.userAgent,
+        ...client.headers,
+      },
     });
     location = r.headers.get('location') || '';
   } catch {
@@ -95,7 +99,10 @@ async function proxyDownload(rawUrl, req, res) {
     const client = spoofedClient();
     upstream = await fetch(url, {
       redirect: 'error',
-      headers: client.headers,
+      headers: {
+        'user-agent': client.userAgent,
+        ...client.headers,
+      },
     });
   } catch {
     return sendJson(res, 502, { msg: 'Could not reach the download host' });
