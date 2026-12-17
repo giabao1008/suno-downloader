@@ -6,7 +6,7 @@
 
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { spoofedClientHeaders } from '../lib/random-ip.js';
+import { spoofedClient } from '../lib/random-ip.js';
 
 export default async function handler(req, res) {
   let url;
@@ -22,9 +22,10 @@ export default async function handler(req, res) {
 
   let upstream;
   try {
+    const client = spoofedClient();
     upstream = await fetch(url, {
       redirect: 'error',
-      headers: spoofedClientHeaders(req.headers['user-agent'] || ''),
+      headers: client.headers,
     });
   } catch {
     return res.status(502).json({ msg: 'Could not reach the download host' });

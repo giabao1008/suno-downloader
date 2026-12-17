@@ -168,8 +168,9 @@
     const songId = await resolveSongId(id);
     // New for every song, but shared by the three calls that belong to one task.
     const fingerprintId = crypto.randomUUID();
+    // userAgent is injected by /api/sunodown (random each request) — do not
+    // send navigator.userAgent or it would be fixed to this browser.
     const { taskUid } = await callApi('queue-song-extractor', fingerprintId, {
-      userAgent: navigator.userAgent,
       requestId: crypto.randomUUID(),
       songs: [{ url: `https://suno.com/song/${songId}` }],
     });

@@ -4,15 +4,13 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { spoofedClientHeaders } from './lib/random-ip.js';
+import { spoofedClient } from './lib/random-ip.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
 const ACTIONS = new Set(['queue-song-extractor', 'queue-song-status', 'song-download']);
 const SHORT_CODE = /^[A-Za-z0-9]{6,32}$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-const SUNO_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ' +
-  'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36';
 
 function sendJson(res, status, body) {
   const payload = JSON.stringify(body);
@@ -35,12 +33,16 @@ async function proxySunodown(action, req, res) {
   if (req.method !== 'POST') return sendJson(res, 405, { msg: 'Use POST' });
 
   try {
+    const client = spoofedClient();
     const body = await readJson(req);
+    if ('userAgent' in body || action === 'queue-song-extractor') {
+      body.userAgent = client.userAgent;
+    }
     const upstream = await fetch(`https://api.sunodown.com/api/open/suno/${action}`, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        ...spoofedClientHeaders(req.headers['user-agent'] || ''),
+        ...client.headers,
       },
       body: JSON.stringify(body),
     });
@@ -48,6 +50,8 @@ async function proxySunodown(action, req, res) {
     res.writeHead(upstream.status, {
       'content-type': upstream.headers.get('content-type') || 'application/json',
       'cache-control': 'no-store',
+      'x-spoofed-ip': client.ip,
+      'x-spoofed-ua': client.userAgent,
     });
     res.end(text);
   } catch {
@@ -60,9 +64,10 @@ async function resolveShare(code, res) {
 
   let location;
   try {
+    const client = spoofedClient();
     const r = await fetch(`https://suno.com/s/${code}`, {
       redirect: 'manual',
-      headers: spoofedClientHeaders(SUNO_UA),
+      headers: client.headers,
     });
     location = r.headers.get('location') || '';
   } catch {
@@ -87,9 +92,10 @@ async function proxyDownload(rawUrl, req, res) {
 
   let upstream;
   try {
+    const client = spoofedClient();
     upstream = await fetch(url, {
       redirect: 'error',
-      headers: spoofedClientHeaders(req.headers['user-agent'] || ''),
+      headers: client.headers,
     });
   } catch {
     return sendJson(res, 502, { msg: 'Could not reach the download host' });

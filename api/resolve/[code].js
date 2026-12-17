@@ -4,14 +4,10 @@
 // /song/<uuid>. Only the redirect reveals the id, and the browser cannot read
 // it because suno.com sends no CORS headers, so resolve it here.
 
-import { spoofedClientHeaders } from '../../lib/random-ip.js';
+import { spoofedClient } from '../../lib/random-ip.js';
 
 const SHORT_CODE = /^[A-Za-z0-9]{6,32}$/;
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
-
-// Suno's Cloudflare answers 403 to non-browser User-Agents.
-const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) ' +
-           'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36';
 
 export default async function handler(req, res) {
   const code = req.query.code || '';
@@ -19,9 +15,10 @@ export default async function handler(req, res) {
 
   let location;
   try {
+    const client = spoofedClient();
     const r = await fetch(`https://suno.com/s/${code}`, {
       redirect: 'manual',
-      headers: spoofedClientHeaders(UA),
+      headers: client.headers,
     });
     location = r.headers.get('location') || '';
   } catch {
